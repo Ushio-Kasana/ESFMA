@@ -14,7 +14,7 @@
 
 - 显示 Mac 上的每个应用，以及它保存资料的位置。
 - 把你选择的资料文件夹移到 U 盘。
-- 有两种移动方式：**Transfer to USB**（链接）和 **Mount on USB**（APFS 卷）。
+- 有两种移动方式：**Transfer to USB**“链接”和 **Mount on USB**“APFS 卷”。
 - 用 **(Recommended)** 标出最适合这个应用的按钮。
 - **Bring back to Mac** 把资料移回 Mac，并删除 U 盘上的副本。
 - **Move app to USB** 把应用本身移到 U 盘。
