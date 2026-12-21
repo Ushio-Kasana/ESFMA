@@ -170,7 +170,7 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
     nameLabel.textColor = NSColor.labelColor;
     nameLabel.alignment = NSTextAlignmentRight;
     nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [nameLabel.widthAnchor constraintEqualToConstant:150].active = YES;
+    [nameLabel.widthAnchor constraintEqualToConstant:205].active = YES;
     NSTextField *infoLabel = [self guideBody:info color:NSColor.secondaryLabelColor];
     NSStackView *row = [NSStackView stackViewWithViews:@[nameLabel, infoLabel]];
     row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
