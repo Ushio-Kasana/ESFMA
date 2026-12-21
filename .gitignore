@@ -1,0 +1,7 @@
+.DS_Store
+dist/
+build/
+.freebuff/
+.cloud-attachments/
+scripts/__pycache__/
+*.pyc
