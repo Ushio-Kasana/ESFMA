@@ -1002,6 +1002,23 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
     }];
 }
 
+- (void)confirmWithTitle:(NSString *)title
+                    info:(NSString *)info
+             actionTitle:(NSString *)actionTitle
+        alternativeTitle:(NSString *)alternativeTitle
+                 handler:(void (^)(BOOL alternative))handler {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = title;
+    alert.informativeText = info;
+    [alert addButtonWithTitle:actionTitle];
+    [alert addButtonWithTitle:alternativeTitle];
+    [alert addButtonWithTitle:ESFMATr(@"Cancel")];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response == NSAlertFirstButtonReturn) handler(NO);
+        else if (response == NSAlertSecondButtonReturn) handler(YES);
+    }];
+}
+
 - (void)finishOperationWithError:(NSError *)error summary:(NSString *)summary {
     self.busy = NO;
     if (error) {
@@ -1198,19 +1215,20 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
                    info:@"Select the folders that show new local data, or select none to use all of them."];
         return;
     }
-    NSString *info = [NSString stringWithFormat:@"ESFMA will not use the new local folders for %@. It keeps each one next to its folder as <name>.esfma-local, then mounts the existing USB volume at the original folder path again. The app then uses the data on the USB drive.\n\nQuit the app first. You can undo this with Bring back to Mac.", app.name];
+    NSString *info = [NSString stringWithFormat:@"ESFMA will mount the existing USB volume at the original folder paths again, so %@ uses the data on the USB drive.\n\nUse USB Files: ESFMA keeps each new local folder next to its folder as <name>.esfma-local. You can bring that data back later with Bring back to Mac.\n\nDelete Local Files & Use USB: ESFMA permanently deletes the new local folders on this Mac, then mounts the USB volumes. This cannot be undone.\n\nQuit the app first.", app.name];
     __weak typeof(self) weakSelf = self;
     [self confirmWithTitle:[NSString stringWithFormat:@"Use the USB files for %@?", app.name]
                       info:info
                actionTitle:@"Use USB Files"
-                   handler:^{
+          alternativeTitle:@"Delete Local Files & Use USB"
+                   handler:^(BOOL deleteLocal) {
         ESFMAAppDelegate *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.busy = YES;
-        strongSelf.statusMessage = [NSString stringWithFormat:@"Mounting the USB files for %@...", app.name];
+        strongSelf.statusMessage = [NSString stringWithFormat:deleteLocal ? @"Deleting local files and mounting the USB files for %@..." : @"Mounting the USB files for %@...", app.name];
         [strongSelf updateStatus];
         [strongSelf updateButtons];
-        [strongSelf.manager useUSBFilesForApp:app paths:chosen completion:^(NSError *error, NSString *summary) {
+        [strongSelf.manager useUSBFilesForApp:app paths:chosen deleteLocal:deleteLocal completion:^(NSError *error, NSString *summary) {
             [strongSelf finishOperationWithError:error summary:summary];
         }];
     }];

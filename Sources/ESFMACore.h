@@ -103,11 +103,12 @@ extern NSString * const ESFMAManagerNewAppsNotification;        // userInfo[@"ap
 - (void)restoreDataForApp:(ESFMAAppInfo *)app
                completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
 
-// For mounted folders whose path now holds new local data: keep that local folder aside as
-// <folder>.esfma-local and mount the existing USB volume at the original path again.
-// paths = nil or empty handles every folder of the app that has this problem.
+// For mounted folders whose path now holds new local data: mount the existing USB volume at
+// the original path again. New local folders are kept aside as <folder>.esfma-local, or
+// permanently deleted when deleteLocal is YES. paths = nil or empty handles every folder.
 - (void)useUSBFilesForApp:(ESFMAAppInfo *)app
                     paths:(nullable NSArray<NSString *> *)paths
+              deleteLocal:(BOOL)deleteLocal
                completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
 
 // Move the .app bundle itself to the USB folder and link it back.

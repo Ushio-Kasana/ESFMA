@@ -1717,8 +1717,9 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
     });
 }
 
-// Keeps new local data aside as <folder>.esfma-local and mounts the old USB volume at path.
-- (BOOL)useUSBVolumeAtPath:(NSString *)path info:(NSDictionary *)info error:(NSError **)error {
+// Mounts the old USB volume at path. New local data is kept aside as <folder>.esfma-local,
+// or permanently deleted when deleteLocal is YES.
+- (BOOL)useUSBVolumeAtPath:(NSString *)path info:(NSDictionary *)info deleteLocal:(BOOL)deleteLocal error:(NSError **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *uuid = info[@"uuid"];
     NSString *volName = info[@"volume"] ?: @"USB volume";
@@ -1739,15 +1740,24 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
         }
         NSArray<NSString *> *left = [fm contentsOfDirectoryAtPath:path error:NULL];
         if (left.count > 0) {
-            NSString *aside = [path stringByAppendingString:@".esfma-local"];
-            for (int i = 2; ESFMAExists(aside) && i < 100; i++) aside = [NSString stringWithFormat:@"%@.esfma-local-%d", path, i];
-            NSError *moveErr = nil;
-            if (ESFMAExists(aside) || ![fm moveItemAtPath:path toPath:aside error:&moveErr]) {
-                if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not move the new local data at %@ aside. %@", [self displayPathForPath:path], moveErr.localizedDescription ?: @""]);
-                return NO;
+            if (deleteLocal) {
+                NSError *rmErr = nil;
+                if (![fm removeItemAtPath:path error:&rmErr]) {
+                    if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not delete the new local data at %@. %@", [self displayPathForPath:path], rmErr.localizedDescription ?: @""]);
+                    return NO;
+                }
+                [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
+            } else {
+                NSString *aside = [path stringByAppendingString:@".esfma-local"];
+                for (int i = 2; ESFMAExists(aside) && i < 100; i++) aside = [NSString stringWithFormat:@"%@.esfma-local-%d", path, i];
+                NSError *moveErr = nil;
+                if (ESFMAExists(aside) || ![fm moveItemAtPath:path toPath:aside error:&moveErr]) {
+                    if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not move the new local data at %@ aside. %@", [self displayPathForPath:path], moveErr.localizedDescription ?: @""]);
+                    return NO;
+                }
+                asidePath = aside;
+                [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
             }
-            asidePath = aside;
-            [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
         }
     } else if (![fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL]) {
         if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not create the folder %@.", [self displayPathForPath:path]]);
@@ -1767,6 +1777,7 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
 
 - (void)useUSBFilesForApp:(ESFMAAppInfo *)app
                     paths:(NSArray<NSString *> *)paths
+              deleteLocal:(BOOL)deleteLocal
                completion:(void (^)(NSError *, NSString *))completion {
     if (self.busy) { completion(ESFMAError(@"Another transfer is running. Wait for it to finish."), @""); return; }
     if ([self appIsRunning:app]) {
@@ -1798,7 +1809,7 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
         NSUInteger done = 0;
         for (NSDictionary *job in jobs) {
             NSError *err = nil;
-            if ([strongSelf useUSBVolumeAtPath:job[@"path"] info:job[@"info"] error:&err]) done++;
+            if ([strongSelf useUSBVolumeAtPath:job[@"path"] info:job[@"info"] deleteLocal:deleteLocal error:&err]) done++;
             else if (err) [errors addObject:err];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1810,7 +1821,7 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             [[NSNotificationCenter defaultCenter] postNotificationName:ESFMAManagerDidChangeNotification object:mainSelf];
             NSError *resultError = errors.count ? ESFMAError([mainSelf errorSummaryForErrors:errors]) : nil;
             NSString *summary = done
-                ? [NSString stringWithFormat:@"Now using the USB files for %lu folder%@. New local folders are kept as <name>.esfma-local.", (unsigned long)done, done == 1 ? @"" : @"s"]
+                ? [NSString stringWithFormat:deleteLocal ? @"Now using the USB files for %lu folder%@. The new local folders were deleted." : @"Now using the USB files for %lu folder%@. New local folders are kept as <name>.esfma-local.", (unsigned long)done, done == 1 ? @"" : @"s"]
                 : @"";
             completion(resultError, summary);
         });
