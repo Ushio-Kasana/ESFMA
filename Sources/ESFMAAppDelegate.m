@@ -589,7 +589,7 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
 
     self.deleteButton = [NSButton buttonWithTitle:ESFMATr(@"Delete Mac Files") target:self action:@selector(deleteLocalFilesPressed:)];
     self.deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.deleteButton.toolTip = @"Delete the new local folders on this Mac, then mount the existing USB volumes at their original paths again. This cannot be undone.";
+    self.deleteButton.toolTip = @"Delete the selected local folders on this Mac, or all local folders of the app when none is selected. This cannot be undone.";
     self.deleteButton.hidden = YES;
 
     self.moreButton = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
@@ -912,10 +912,11 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
         ? @"Recommended for this app. Puts each selected folder on its own APFS volume on the USB drive, mounted at the same folder path."
         : @"For sandboxed apps (App Store or PlayCover). Puts each selected folder on its own APFS volume on the USB drive, mounted at the same folder path.";
     self.resignMenuItem.enabled = !self.busy && app != nil && [self.manager appCanBeResigned:app];
+    BOOL canDelete = hasLocal || canUseUSB;
     self.useUSBFilesButton.hidden = !canUseUSB;
-    self.deleteButton.hidden = !canUseUSB;
+    self.deleteButton.hidden = !canDelete;
     self.useUSBFilesButton.enabled = !self.busy && app != nil && canUseUSB;
-    self.deleteButton.enabled = !self.busy && app != nil && canUseUSB;
+    self.deleteButton.enabled = !self.busy && app != nil && canDelete;
     self.moreButton.enabled = !self.busy;
     self.refreshButton.enabled = !self.busy;
     self.volumePopup.enabled = !self.busy && self.manager.volumes.count > 0;
@@ -1233,29 +1234,35 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
         return;
     }
     NSMutableArray<NSString *> *chosen = [NSMutableArray array];
-    for (ESFMADataItem *item in self.dataItems) {
-        if (!item.localDataBlocking || !item.path.length) continue;
-        if (self.selectedDataPaths.count && ![self.selectedDataPaths containsObject:item.path]) continue;
-        [chosen addObject:item.path];
+    NSIndexSet *selected = self.dataTable.selectedRowIndexes;
+    for (NSUInteger i = selected.firstIndex; i != NSNotFound; i = [selected indexGreaterThanIndex:i]) {
+        if (i >= self.dataItems.count) continue;
+        ESFMADataItem *item = self.dataItems[i];
+        if ((item.local && !item.mounted) || item.localDataBlocking) [chosen addObject:item.path];
     }
     if (chosen.count == 0) {
-        [self showError:ESFMATr(@"No folders to delete")
-                   info:@"Select the folders that show new local data, or select none to delete all of them."];
+        for (ESFMADataItem *item in self.dataItems) {
+            if ((item.local && !item.mounted) || item.localDataBlocking) [chosen addObject:item.path];
+        }
+    }
+    if (chosen.count == 0) {
+        [self showError:ESFMATr(@"No local folders to delete")
+                   info:@"ESFMA did not find local data folders for this app."];
         return;
     }
-    NSString *info = [NSString stringWithFormat:@"ESFMA permanently deletes the new local folders on this Mac for %@, then mounts the existing USB volumes at the original folder paths again. The app then uses the data on the USB drive. This cannot be undone.\n\nQuit the app first.", app.name];
+    NSString *info = [NSString stringWithFormat:@"ESFMA permanently deletes %lu local folder%@ on this Mac for %@, including folders made while the drive was away. If a folder blocks a USB volume, ESFMA mounts the USB volume again. This cannot be undone.\n\nQuit the app first.", (unsigned long)chosen.count, chosen.count == 1 ? @"" : @"s", app.name];
     __weak typeof(self) weakSelf = self;
-    [self confirmWithTitle:[NSString stringWithFormat:@"Delete the new local files for %@?", app.name]
+    [self confirmWithTitle:[NSString stringWithFormat:@"Delete the local files for %@?", app.name]
                       info:info
-               actionTitle:@"Delete & Use USB Files"
+               actionTitle:@"Delete Local Files"
                    handler:^{
         ESFMAAppDelegate *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.busy = YES;
-        strongSelf.statusMessage = [NSString stringWithFormat:@"Deleting local files and mounting the USB files for %@...", app.name];
+        strongSelf.statusMessage = [NSString stringWithFormat:@"Deleting local files for %@...", app.name];
         [strongSelf updateStatus];
         [strongSelf updateButtons];
-        [strongSelf.manager useUSBFilesForApp:app paths:chosen deleteLocal:YES completion:^(NSError *error, NSString *summary) {
+        [strongSelf.manager deleteLocalDataForApp:app paths:chosen completion:^(NSError *error, NSString *summary) {
             [strongSelf finishOperationWithError:error summary:summary];
         }];
     }];

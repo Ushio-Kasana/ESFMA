@@ -1828,6 +1828,73 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
     });
 }
 
+// Permanently deletes local folders on this Mac. Blocked mount paths mount their USB volume again.
+- (void)deleteLocalDataForApp:(ESFMAAppInfo *)app
+                        paths:(NSArray<NSString *> *)paths
+                   completion:(void (^)(NSError *, NSString *))completion {
+    if (self.busy) { completion(ESFMAError(@"Another transfer is running. Wait for it to finish."), @""); return; }
+    if ([self appIsRunning:app]) {
+        completion(ESFMAError([NSString stringWithFormat:@"Quit %@ before you delete its local files.", app.name]), @"");
+        return;
+    }
+    NSMutableArray<NSString *> *targets = [NSMutableArray array];
+    if (paths.count) {
+        for (NSString *p in paths) if ([p isKindOfClass:[NSString class]] && p.length) [targets addObject:p];
+    } else {
+        for (ESFMADataItem *item in [self dataItemsForApp:app]) {
+            if (!item.path.length) continue;
+            if (item.local && !item.mounted) [targets addObject:item.path];
+            else if (item.localDataBlocking) [targets addObject:item.path];
+        }
+    }
+    if (targets.count == 0) {
+        completion(ESFMAError(@"No local folders to delete for this app."), @"");
+        return;
+    }
+    ESFMARecord *rec = [self recordForApp:app];
+    NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *mounts = rec ? [rec.mounts copy] : @{};
+    self.busy = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ESFMAManager *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSMutableArray<NSError *> *errors = [NSMutableArray array];
+        NSUInteger done = 0;
+        for (NSString *p in targets) {
+            NSDictionary *info = mounts[p];
+            if (info && !ESFMAIsMountPoint(p)) {
+                NSError *err = nil;
+                if ([strongSelf useUSBVolumeAtPath:p info:info deleteLocal:YES error:&err]) done++;
+                else if (err) [errors addObject:err];
+                continue;
+            }
+            if (ESFMAIsMountPoint(p)) continue;
+            if (!ESFMAExists(p)) continue;
+            if (!ESFMAIsRealDirectory(p)) {
+                [errors addObject:ESFMAError([NSString stringWithFormat:@"%@ is not a folder.", [strongSelf displayPathForPath:p]])];
+                continue;
+            }
+            NSError *rmErr = nil;
+            if ([fm removeItemAtPath:p error:&rmErr]) done++;
+            else [errors addObject:ESFMAError([NSString stringWithFormat:@"Could not delete %@. %@", [strongSelf displayPathForPath:p], rmErr.localizedDescription ?: @""])];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ESFMAManager *mainSelf = weakSelf;
+            if (!mainSelf) return;
+            mainSelf.busy = NO;
+            [mainSelf.dataSizeCache removeAllObjects];
+            [mainSelf refreshVolumes];
+            [[NSNotificationCenter defaultCenter] postNotificationName:ESFMAManagerDidChangeNotification object:mainSelf];
+            NSError *resultError = errors.count ? ESFMAError([mainSelf errorSummaryForErrors:errors]) : nil;
+            NSString *summary = done
+                ? [NSString stringWithFormat:@"Deleted %lu local folder%@.", (unsigned long)done, done == 1 ? @"" : @"s"]
+                : @"";
+            completion(resultError, summary);
+        });
+    });
+}
+
 #pragma mark Re-sign
 
 // The bundle to sign: for wrapped iPhone/iPad apps that is Wrapper/<name>.app.

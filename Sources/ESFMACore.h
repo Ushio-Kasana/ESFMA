@@ -111,6 +111,13 @@ extern NSString * const ESFMAManagerNewAppsNotification;        // userInfo[@"ap
               deleteLocal:(BOOL)deleteLocal
                completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
 
+// Permanently deletes local data folders of the app on this Mac. paths = nil or empty
+// deletes every local folder shown for the app. A folder that is a blocked mount path
+// also mounts its USB volume again. Cannot be undone.
+- (void)deleteLocalDataForApp:(ESFMAAppInfo *)app
+                        paths:(nullable NSArray<NSString *> *)paths
+                   completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
+
 // Move the .app bundle itself to the USB folder and link it back.
 - (void)moveAppBundleToUSB:(ESFMAAppInfo *)app
                     volume:(ESFMAVolume *)volume
