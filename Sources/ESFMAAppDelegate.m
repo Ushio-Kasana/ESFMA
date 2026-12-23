@@ -89,8 +89,11 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
 @property (nonatomic, strong) NSButton *restoreButton;
 @property (nonatomic, strong) NSButton *moveAppButton;
 @property (nonatomic, strong) NSButton *mountButton;
-@property (nonatomic, strong) NSButton *resignButton;
+@property (nonatomic, strong) NSPopUpButton *moreButton;
+@property (nonatomic, strong) NSMenuItem *resignMenuItem;
+@property (nonatomic, strong) NSMenuItem *moveAppMenuItem;
 @property (nonatomic, strong) NSButton *useUSBFilesButton;
+@property (nonatomic, strong) NSButton *deleteButton;
 @property (nonatomic, strong) NSButton *watchCheckbox;
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, strong) NSTextField *nameLabel;
@@ -571,10 +574,6 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
     self.transferButton.translatesAutoresizingMaskIntoConstraints = NO;
     [pane addSubview:self.transferButton];
 
-    self.moveAppButton = [NSButton buttonWithTitle:ESFMATr(@"Move app to USB") target:self action:@selector(moveAppPressed:)];
-    self.moveAppButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [pane addSubview:self.moveAppButton];
-
     self.restoreButton = [NSButton buttonWithTitle:ESFMATr(@"Bring back to Mac") target:self action:@selector(restorePressed:)];
     self.restoreButton.translatesAutoresizingMaskIntoConstraints = NO;
     [pane addSubview:self.restoreButton];
@@ -582,17 +581,33 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
     self.mountButton = [NSButton buttonWithTitle:ESFMATr(@"Mount on USB") target:self action:@selector(mountPressed:)];
     self.mountButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.mountButton.toolTip = @"For sandboxed apps (App Store or PlayCover). Puts each data folder on its own APFS volume on the USB drive, mounted at the same folder path.";
-    [pane addSubview:self.mountButton];
-
-    self.resignButton = [NSButton buttonWithTitle:ESFMATr(@"Re-sign App") target:self action:@selector(resignPressed:)];
-    self.resignButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.resignButton.toolTip = @"Replace the app's signature with a local one and remove the App Store sandbox.";
-    [pane addSubview:self.resignButton];
 
     self.useUSBFilesButton = [NSButton buttonWithTitle:ESFMATr(@"Use USB files") target:self action:@selector(useUSBFilesPressed:)];
     self.useUSBFilesButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.useUSBFilesButton.toolTip = @"Ignore the new local folders and mount the existing USB volumes at their original paths again. New local folders are kept as <name>.esfma-local.";
-    [pane addSubview:self.useUSBFilesButton];
+    self.useUSBFilesButton.hidden = YES;
+
+    self.deleteButton = [NSButton buttonWithTitle:ESFMATr(@"Delete Mac Files") target:self action:@selector(deleteLocalFilesPressed:)];
+    self.deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.deleteButton.toolTip = @"Delete the new local folders on this Mac, then mount the existing USB volumes at their original paths again. This cannot be undone.";
+    self.deleteButton.hidden = YES;
+
+    self.moreButton = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    self.moreButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.moreButton addItemWithTitle:ESFMATr(@"More…")];
+    self.resignMenuItem = [[NSMenuItem alloc] initWithTitle:ESFMATr(@"Re-sign App") action:@selector(resignPressed:) keyEquivalent:@""];
+    self.resignMenuItem.target = self;
+    [self.moreButton.menu addItem:self.resignMenuItem];
+    self.moveAppMenuItem = [[NSMenuItem alloc] initWithTitle:ESFMATr(@"Move app to USB") action:@selector(moveAppPressed:) keyEquivalent:@""];
+    self.moveAppMenuItem.target = self;
+    [self.moreButton.menu addItem:self.moveAppMenuItem];
+
+    NSStackView *actionStack = [NSStackView stackViewWithViews:@[self.useUSBFilesButton, self.deleteButton, self.moreButton, self.mountButton]];
+    actionStack.translatesAutoresizingMaskIntoConstraints = NO;
+    actionStack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    actionStack.spacing = 8;
+    actionStack.detachesHiddenViews = YES;
+    [pane addSubview:actionStack];
 
     self.hintLabel = [NSTextField wrappingLabelWithString:@"Quit the app before you transfer. A USB drive must be plugged in. The app stays on this Mac and links to its data on the drive."];
     self.hintLabel.font = [NSFont systemFontOfSize:11];
@@ -633,17 +648,11 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
 
         [self.transferButton.trailingAnchor constraintEqualToAnchor:pane.trailingAnchor constant:-20],
         [self.transferButton.bottomAnchor constraintEqualToAnchor:self.hintLabel.topAnchor constant:-12],
-        [self.moveAppButton.trailingAnchor constraintEqualToAnchor:self.transferButton.leadingAnchor constant:-8],
-        [self.moveAppButton.centerYAnchor constraintEqualToAnchor:self.transferButton.centerYAnchor],
-        [self.restoreButton.trailingAnchor constraintEqualToAnchor:self.moveAppButton.leadingAnchor constant:-8],
+        [self.restoreButton.trailingAnchor constraintEqualToAnchor:self.transferButton.leadingAnchor constant:-8],
         [self.restoreButton.centerYAnchor constraintEqualToAnchor:self.transferButton.centerYAnchor],
 
-        [self.mountButton.trailingAnchor constraintEqualToAnchor:pane.trailingAnchor constant:-20],
-        [self.mountButton.bottomAnchor constraintEqualToAnchor:self.transferButton.topAnchor constant:-10],
-        [self.resignButton.trailingAnchor constraintEqualToAnchor:self.mountButton.leadingAnchor constant:-8],
-        [self.resignButton.centerYAnchor constraintEqualToAnchor:self.mountButton.centerYAnchor],
-        [self.useUSBFilesButton.trailingAnchor constraintEqualToAnchor:self.resignButton.leadingAnchor constant:-8],
-        [self.useUSBFilesButton.centerYAnchor constraintEqualToAnchor:self.mountButton.centerYAnchor],
+        [actionStack.trailingAnchor constraintEqualToAnchor:pane.trailingAnchor constant:-20],
+        [actionStack.bottomAnchor constraintEqualToAnchor:self.transferButton.topAnchor constant:-10],
 
         [self.destLabel.leadingAnchor constraintEqualToAnchor:pane.leadingAnchor constant:20],
         [self.destLabel.centerYAnchor constraintEqualToAnchor:self.transferButton.centerYAnchor],
@@ -652,7 +661,7 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
         [self.volumePopup.widthAnchor constraintEqualToConstant:220],
         [self.volumePopup.trailingAnchor constraintLessThanOrEqualToAnchor:self.restoreButton.leadingAnchor constant:-12],
 
-        [self.dataScroll.bottomAnchor constraintEqualToAnchor:self.mountButton.topAnchor constant:-14],
+        [self.dataScroll.bottomAnchor constraintEqualToAnchor:actionStack.topAnchor constant:-14],
     ]];
     return pane;
 }
@@ -897,19 +906,17 @@ static BOOL ESFMAIsSymlinkPath(NSString *path);
     self.restoreButton.enabled = !self.busy && app != nil && hasManaged;
     BOOL canMoveBundle = app != nil && vol != nil && !ESFMAIsSymlinkPath(app.path) &&
         ([app.path hasPrefix:@"/Applications/"] || [app.path hasPrefix:[NSHomeDirectory() stringByAppendingString:@"/Applications/"]]);
-    self.moveAppButton.enabled = !self.busy && canMoveBundle;
-    self.moveAppButton.toolTip = canMoveBundle ? @"Move the app itself to the ESFMA folder on the USB drive and keep a link in Applications." : @"Only apps in Applications or User Applications can be moved.";
+    self.moveAppMenuItem.enabled = !self.busy && canMoveBundle;
     self.mountButton.enabled = !self.busy && app != nil && vol != nil && hasLocal && hasPick;
     self.mountButton.toolTip = recMount
         ? @"Recommended for this app. Puts each selected folder on its own APFS volume on the USB drive, mounted at the same folder path."
         : @"For sandboxed apps (App Store or PlayCover). Puts each selected folder on its own APFS volume on the USB drive, mounted at the same folder path.";
-    self.resignButton.enabled = !self.busy && app != nil && [self.manager appCanBeResigned:app];
+    self.resignMenuItem.enabled = !self.busy && app != nil && [self.manager appCanBeResigned:app];
+    self.useUSBFilesButton.hidden = !canUseUSB;
+    self.deleteButton.hidden = !canUseUSB;
     self.useUSBFilesButton.enabled = !self.busy && app != nil && canUseUSB;
-    if (app.wrappedIOS) {
-        self.resignButton.toolTip = @"Replace the app's signature with a local one and remove the App Store sandbox. For iPhone/iPad apps this will probably stop the app from opening (the code is encrypted).";
-    } else {
-        self.resignButton.toolTip = @"Replace the app's signature with a local one and remove the App Store sandbox. Updates undo it; some apps may stop opening.";
-    }
+    self.deleteButton.enabled = !self.busy && app != nil && canUseUSB;
+    self.moreButton.enabled = !self.busy;
     self.refreshButton.enabled = !self.busy;
     self.volumePopup.enabled = !self.busy && self.manager.volumes.count > 0;
 }
@@ -1002,22 +1009,6 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
     }];
 }
 
-- (void)confirmWithTitle:(NSString *)title
-                    info:(NSString *)info
-             actionTitle:(NSString *)actionTitle
-        alternativeTitle:(NSString *)alternativeTitle
-                 handler:(void (^)(BOOL alternative))handler {
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = title;
-    alert.informativeText = info;
-    [alert addButtonWithTitle:actionTitle];
-    [alert addButtonWithTitle:alternativeTitle];
-    [alert addButtonWithTitle:ESFMATr(@"Cancel")];
-    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response == NSAlertFirstButtonReturn) handler(NO);
-        else if (response == NSAlertSecondButtonReturn) handler(YES);
-    }];
-}
 
 - (void)finishOperationWithError:(NSError *)error summary:(NSString *)summary {
     self.busy = NO;
@@ -1215,20 +1206,56 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
                    info:@"Select the folders that show new local data, or select none to use all of them."];
         return;
     }
-    NSString *info = [NSString stringWithFormat:@"ESFMA will mount the existing USB volume at the original folder paths again, so %@ uses the data on the USB drive.\n\nUse USB Files: ESFMA keeps each new local folder next to its folder as <name>.esfma-local. You can bring that data back later with Bring back to Mac.\n\nDelete Local Files & Use USB: ESFMA permanently deletes the new local folders on this Mac, then mounts the USB volumes. This cannot be undone.\n\nQuit the app first.", app.name];
+    NSString *info = [NSString stringWithFormat:@"ESFMA keeps each new local folder for %@ next to its folder as <name>.esfma-local, then mounts the existing USB volume at the original folder path again. The app then uses the data on the USB drive.\n\nUse Delete Mac Files instead to permanently delete the new local folders.\n\nQuit the app first. You can undo this with Bring back to Mac.", app.name];
     __weak typeof(self) weakSelf = self;
     [self confirmWithTitle:[NSString stringWithFormat:@"Use the USB files for %@?", app.name]
                       info:info
                actionTitle:@"Use USB Files"
-          alternativeTitle:@"Delete Local Files & Use USB"
-                   handler:^(BOOL deleteLocal) {
+                   handler:^{
         ESFMAAppDelegate *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.busy = YES;
-        strongSelf.statusMessage = [NSString stringWithFormat:deleteLocal ? @"Deleting local files and mounting the USB files for %@..." : @"Mounting the USB files for %@...", app.name];
+        strongSelf.statusMessage = [NSString stringWithFormat:@"Mounting the USB files for %@...", app.name];
         [strongSelf updateStatus];
         [strongSelf updateButtons];
-        [strongSelf.manager useUSBFilesForApp:app paths:chosen deleteLocal:deleteLocal completion:^(NSError *error, NSString *summary) {
+        [strongSelf.manager useUSBFilesForApp:app paths:chosen deleteLocal:NO completion:^(NSError *error, NSString *summary) {
+            [strongSelf finishOperationWithError:error summary:summary];
+        }];
+    }];
+}
+
+- (void)deleteLocalFilesPressed:(id)sender {
+    ESFMAAppInfo *app = self.selectedApp;
+    if (!app || self.busy) return;
+    if ([self.manager appIsRunning:app]) {
+        [self showError:[NSString stringWithFormat:ESFMATr(@"Quit %@ first"), app.name]
+                   info:@"Close the app, then press Delete Mac Files again."];
+        return;
+    }
+    NSMutableArray<NSString *> *chosen = [NSMutableArray array];
+    for (ESFMADataItem *item in self.dataItems) {
+        if (!item.localDataBlocking || !item.path.length) continue;
+        if (self.selectedDataPaths.count && ![self.selectedDataPaths containsObject:item.path]) continue;
+        [chosen addObject:item.path];
+    }
+    if (chosen.count == 0) {
+        [self showError:ESFMATr(@"No folders to delete")
+                   info:@"Select the folders that show new local data, or select none to delete all of them."];
+        return;
+    }
+    NSString *info = [NSString stringWithFormat:@"ESFMA permanently deletes the new local folders on this Mac for %@, then mounts the existing USB volumes at the original folder paths again. The app then uses the data on the USB drive. This cannot be undone.\n\nQuit the app first.", app.name];
+    __weak typeof(self) weakSelf = self;
+    [self confirmWithTitle:[NSString stringWithFormat:@"Delete the new local files for %@?", app.name]
+                      info:info
+               actionTitle:@"Delete & Use USB Files"
+                   handler:^{
+        ESFMAAppDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.busy = YES;
+        strongSelf.statusMessage = [NSString stringWithFormat:@"Deleting local files and mounting the USB files for %@...", app.name];
+        [strongSelf updateStatus];
+        [strongSelf updateButtons];
+        [strongSelf.manager useUSBFilesForApp:app paths:chosen deleteLocal:YES completion:^(NSError *error, NSString *summary) {
             [strongSelf finishOperationWithError:error summary:summary];
         }];
     }];
