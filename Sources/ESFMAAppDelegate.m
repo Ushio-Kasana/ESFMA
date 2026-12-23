@@ -1182,7 +1182,7 @@ static BOOL ESFMAIsSymlinkPath(NSString *path) {
     for (ESFMADataItem *item in self.dataItems) {
         if (item.managed) { bytes += item.size; count++; }
     }
-    NSString *info = [NSString stringWithFormat:@"ESFMA copies %lu item%@ (%@) from the USB drive back to the original paths on this Mac, checks the copy, and removes the USB copy. For mounted folders, ESFMA also unmounts and deletes the USB volume.\n\nPlug in the drive before you continue.",
+    NSString *info = [NSString stringWithFormat:@"ESFMA copies %lu item%@ (%@) from the USB drive back to the original paths on this Mac, checks the copy, and removes the USB copy. For mounted folders, ESFMA also unmounts and deletes the USB volume. If the app made a new folder on this Mac while the drive was away, ESFMA keeps that folder next to it as <name>.esfma-local.\n\nPlug in the drive before you continue.",
                       (unsigned long)count, count == 1 ? @"" : @"s", ESFMABytes(bytes)];
     __weak typeof(self) weakSelf = self;
     [self confirmWithTitle:[NSString stringWithFormat:@"Bring %@'s data back to this Mac?", app.name]

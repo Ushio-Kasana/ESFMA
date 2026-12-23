@@ -412,11 +412,22 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
                         ESFMAVolume *later = [self volumeMatchingURL:url];
                         if (later && !self.busy) [self ensureSymlinksForVolume:later];
                         if (later && !self.busy) [self ensureMountsForVolume:later];
+                        if (!later && !self.busy) [self ensureMountsForMountedURL:url];
                         [self refreshAppsWithCompletion:nil];
                     });
                 } else {
                     [self ensureSymlinksForVolume:vol];
                     [self ensureMountsForVolume:vol];
+                }
+            } else {
+                // One of ESFMA's own data volumes (for example "ESFMA Game ...").
+                if (self.busy) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        if (!self.busy) [self ensureMountsForMountedURL:url];
+                        [self refreshAppsWithCompletion:nil];
+                    });
+                } else {
+                    [self ensureMountsForMountedURL:url];
                 }
             }
         }
@@ -1007,7 +1018,14 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             item.status = [NSString stringWithFormat:ESFMATr(@"Mounted: %@"), volName.length ? volName : @"USB volume"];
         } else {
             item.reachable = NO;
-            item.status = ESFMATr(@"Not mounted (plug in drive)");
+            BOOL driveHere = [self volumeForRecord:rec] != nil;
+            BOOL localData = NO;
+            if (ESFMAIsRealDirectory(p)) {
+                localData = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:NULL].count > 0;
+            }
+            if (!driveHere) item.status = ESFMATr(@"Not mounted (plug in drive)");
+            else if (localData) item.status = ESFMATr(@"Not mounted (new data on this Mac)");
+            else item.status = ESFMATr(@"Not mounted (drive connected)");
         }
         item.size = [self cachedDataSizeForPath:p];
         [items addObject:item];
@@ -1557,6 +1575,7 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
     if (!ESFMAIsMountPoint(path)) {
         NSString *current = [vinfo[@"MountPoint"] isKindOfClass:[NSString class]] ? vinfo[@"MountPoint"] : nil;
         if (current.length) ESFMARunTool(@"/usr/sbin/diskutil", @[@"unmount", current], NULL);
+        NSString *asidePath = nil;
         if (ESFMAExists(path)) {
             if (!ESFMAIsRealDirectory(path)) {
                 if (error) *error = ESFMAError([NSString stringWithFormat:@"%@ is not a folder anymore.", [self displayPathForPath:path]]);
@@ -1564,8 +1583,17 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             }
             NSArray<NSString *> *left = [fm contentsOfDirectoryAtPath:path error:NULL];
             if (left.count > 0) {
-                if (error) *error = ESFMAError([NSString stringWithFormat:@"%@ has new data on this Mac. Move that data away before you bring the old data back.", [self displayPathForPath:path]]);
-                return NO;
+                // The app made new local data while the drive was away. Keep that data next to the
+                // folder, then put the old USB data back at the original path.
+                NSString *aside = [path stringByAppendingString:@".esfma-local"];
+                for (int i = 2; ESFMAExists(aside) && i < 100; i++) aside = [NSString stringWithFormat:@"%@.esfma-local-%d", path, i];
+                NSError *moveErr = nil;
+                if (ESFMAExists(aside) || ![fm moveItemAtPath:path toPath:aside error:&moveErr]) {
+                    if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not move the new local data at %@ aside. %@", [self displayPathForPath:path], moveErr.localizedDescription ?: @""]);
+                    return NO;
+                }
+                asidePath = aside;
+                [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
             }
         } else if (![fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL]) {
             if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not create the folder %@.", [self displayPathForPath:path]]);
@@ -1573,6 +1601,10 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
         }
         NSString *out = nil;
         if (!ESFMARunTool(@"/usr/sbin/diskutil", @[@"mount", @"-mountPoint", path, device], &out) || !ESFMAIsMountPoint(path)) {
+            if (asidePath.length) {
+                rmdir(path.fileSystemRepresentation);
+                [fm moveItemAtPath:asidePath toPath:path error:NULL];
+            }
             if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not mount %@ at %@. %@", volName, [self displayPathForPath:path], ESFMACleanToolOutput(out)]);
             return NO;
         }
@@ -1884,23 +1916,17 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
     if (changed) [self saveConfig];
 }
 
-// Puts volumes that were mounted at app data paths back after the drive is plugged in
-// or when ESFMA starts. Skips folders that already hold new local data.
-- (void)ensureMountsForVolume:(ESFMAVolume *)vol {
-    if (self.busy) return;
-    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray array];
-    for (ESFMARecord *rec in [self.records copy]) {
-        if (![rec.state isEqualToString:@"active"]) continue;
-        if (![self volume:vol matchesRecord:rec]) continue;
-        for (NSString *p in rec.mounts) {
-            if (ESFMAIsMountPoint(p)) continue;
-            NSDictionary *info = rec.mounts[p];
-            if (info[@"uuid"]) [jobs addObject:@{@"path": p, @"uuid": info[@"uuid"], @"volume": info[@"volume"] ?: @"USB volume"}];
-        }
-    }
+// Runs mount repair jobs: {path, uuid, volume}. Keeps new local data visible and never
+// unmounts an old data volume while new data sits at its mount path.
+- (void)runMountRepairJobs:(NSArray<NSDictionary *> *)jobs {
     if (jobs.count == 0) return;
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("local.esfma.mount-repair", DISPATCH_QUEUE_SERIAL);
+    });
     __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(queue, ^{
         BOOL changed = NO;
         for (NSDictionary *job in jobs) {
             NSString *p = job[@"path"];
@@ -1909,14 +1935,26 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             NSString *device = [vinfo[@"DeviceIdentifier"] isKindOfClass:[NSString class]] ? vinfo[@"DeviceIdentifier"] : nil;
             if (!device.length) continue;
             NSString *current = [vinfo[@"MountPoint"] isKindOfClass:[NSString class]] ? vinfo[@"MountPoint"] : nil;
-            if (current.length && ![current isEqualToString:p]) {
-                ESFMARunTool(@"/usr/sbin/diskutil", @[@"unmount", current], NULL);
-            }
             if (ESFMAExists(p)) {
                 if (!ESFMAIsRealDirectory(p)) continue;
                 NSArray<NSString *> *left = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:NULL];
-                if (left.count > 0) continue;   // new local data: do not hide it under a mount
-            } else if (![[NSFileManager defaultManager] createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:NULL]) {
+                if (left.count > 0) {
+                    // New local data: do not hide it under a mount. Mount the old USB data
+                    // under /Volumes so the user can see it in Finder.
+                    if (!current.length) {
+                        NSString *backupMount = [@"/Volumes" stringByAppendingPathComponent:job[@"volume"] ?: @"USB volume"];
+                        if (!ESFMAExists(backupMount) &&
+                            [[NSFileManager defaultManager] createDirectoryAtPath:backupMount withIntermediateDirectories:NO attributes:nil error:NULL]) {
+                            ESFMARunTool(@"/usr/sbin/diskutil", @[@"mount", @"-mountPoint", backupMount, device], NULL);
+                        }
+                    }
+                    continue;
+                }
+            }
+            if (current.length && ![current isEqualToString:p]) {
+                ESFMARunTool(@"/usr/sbin/diskutil", @[@"unmount", current], NULL);
+            }
+            if (!ESFMAExists(p) && ![[NSFileManager defaultManager] createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:NULL]) {
                 continue;
             }
             if (ESFMARunTool(@"/usr/sbin/diskutil", @[@"mount", @"-mountPoint", p, device], NULL) && ESFMAIsMountPoint(p)) {
@@ -1932,6 +1970,43 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             });
         }
     });
+}
+
+// Puts volumes that were mounted at app data paths back after the drive is plugged in
+// or when ESFMA starts. Skips folders that already hold new local data.
+- (void)ensureMountsForVolume:(ESFMAVolume *)vol {
+    if (self.busy) return;
+    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray array];
+    for (ESFMARecord *rec in [self.records copy]) {
+        if (![rec.state isEqualToString:@"active"]) continue;
+        if (![self volume:vol matchesRecord:rec]) continue;
+        for (NSString *p in rec.mounts) {
+            if (ESFMAIsMountPoint(p)) continue;
+            NSDictionary *info = rec.mounts[p];
+            if (info[@"uuid"]) [jobs addObject:@{@"path": p, @"uuid": info[@"uuid"], @"volume": info[@"volume"] ?: @"USB volume"}];
+        }
+    }
+    [self runMountRepairJobs:jobs];
+}
+
+// macOS mounts ESFMA's own data volumes under /Volumes when the drive is plugged in.
+// Put them back at their app data paths (or leave them alone if new local data is there).
+- (void)ensureMountsForMountedURL:(NSURL *)url {
+    if (self.busy) return;
+    NSString *uuid = nil;
+    [url getResourceValue:&uuid forKey:NSURLVolumeUUIDStringKey error:NULL];
+    if (!uuid.length) return;
+    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray array];
+    for (ESFMARecord *rec in [self.records copy]) {
+        if (![rec.state isEqualToString:@"active"]) continue;
+        for (NSString *p in rec.mounts) {
+            if (ESFMAIsMountPoint(p)) continue;
+            NSDictionary *info = rec.mounts[p];
+            if (![info[@"uuid"] isEqual:uuid]) continue;
+            [jobs addObject:@{@"path": p, @"uuid": info[@"uuid"], @"volume": info[@"volume"] ?: @"USB volume"}];
+        }
+    }
+    [self runMountRepairJobs:jobs];
 }
 
 @end
