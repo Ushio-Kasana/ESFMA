@@ -1024,8 +1024,10 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
                 localData = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:NULL].count > 0;
             }
             if (!driveHere) item.status = ESFMATr(@"Not mounted (plug in drive)");
-            else if (localData) item.status = ESFMATr(@"Not mounted (new data on this Mac)");
-            else item.status = ESFMATr(@"Not mounted (drive connected)");
+            else if (localData) {
+                item.status = ESFMATr(@"Not mounted (new data on this Mac)");
+                item.localDataBlocking = YES;
+            } else item.status = ESFMATr(@"Not mounted (drive connected)");
         }
         item.size = [self cachedDataSizeForPath:p];
         [items addObject:item];
@@ -1710,6 +1712,106 @@ static BOOL ESFMAAPFSContainerHasVolumeNamed(NSString *containerRef, NSString *n
             NSError *resultError = errors.count ? ESFMAError([strongSelf errorSummaryForErrors:errors]) : nil;
             NSUInteger total = restored.count + restoredMounts.count;
             NSString *summary = [NSString stringWithFormat:@"Brought %lu item%@ back to this Mac.", (unsigned long)total, total == 1 ? @"" : @"s"];
+            completion(resultError, summary);
+        });
+    });
+}
+
+// Keeps new local data aside as <folder>.esfma-local and mounts the old USB volume at path.
+- (BOOL)useUSBVolumeAtPath:(NSString *)path info:(NSDictionary *)info error:(NSError **)error {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *uuid = info[@"uuid"];
+    NSString *volName = info[@"volume"] ?: @"USB volume";
+    NSDictionary *vinfo = uuid.length ? ESFMADiskInfo(uuid) : nil;
+    NSString *device = [vinfo[@"DeviceIdentifier"] isKindOfClass:[NSString class]] ? vinfo[@"DeviceIdentifier"] : nil;
+    if (!device.length) {
+        if (error) *error = ESFMAError([NSString stringWithFormat:@"Plug in the USB drive that holds %@ first.", volName]);
+        return NO;
+    }
+    if (ESFMAIsMountPoint(path)) return YES;
+    NSString *current = [vinfo[@"MountPoint"] isKindOfClass:[NSString class]] ? vinfo[@"MountPoint"] : nil;
+    if (current.length) ESFMARunTool(@"/usr/sbin/diskutil", @[@"unmount", current], NULL);
+    NSString *asidePath = nil;
+    if (ESFMAExists(path)) {
+        if (!ESFMAIsRealDirectory(path)) {
+            if (error) *error = ESFMAError([NSString stringWithFormat:@"%@ is not a folder anymore.", [self displayPathForPath:path]]);
+            return NO;
+        }
+        NSArray<NSString *> *left = [fm contentsOfDirectoryAtPath:path error:NULL];
+        if (left.count > 0) {
+            NSString *aside = [path stringByAppendingString:@".esfma-local"];
+            for (int i = 2; ESFMAExists(aside) && i < 100; i++) aside = [NSString stringWithFormat:@"%@.esfma-local-%d", path, i];
+            NSError *moveErr = nil;
+            if (ESFMAExists(aside) || ![fm moveItemAtPath:path toPath:aside error:&moveErr]) {
+                if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not move the new local data at %@ aside. %@", [self displayPathForPath:path], moveErr.localizedDescription ?: @""]);
+                return NO;
+            }
+            asidePath = aside;
+            [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
+        }
+    } else if (![fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL]) {
+        if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not create the folder %@.", [self displayPathForPath:path]]);
+        return NO;
+    }
+    NSString *out = nil;
+    if (!ESFMARunTool(@"/usr/sbin/diskutil", @[@"mount", @"-mountPoint", path, device], &out) || !ESFMAIsMountPoint(path)) {
+        if (asidePath.length) {
+            rmdir(path.fileSystemRepresentation);
+            [fm moveItemAtPath:asidePath toPath:path error:NULL];
+        }
+        if (error) *error = ESFMAError([NSString stringWithFormat:@"Could not mount %@ at %@. %@", volName, [self displayPathForPath:path], ESFMACleanToolOutput(out)]);
+        return NO;
+    }
+    return YES;
+}
+
+- (void)useUSBFilesForApp:(ESFMAAppInfo *)app
+                    paths:(NSArray<NSString *> *)paths
+               completion:(void (^)(NSError *, NSString *))completion {
+    if (self.busy) { completion(ESFMAError(@"Another transfer is running. Wait for it to finish."), @""); return; }
+    if ([self appIsRunning:app]) {
+        completion(ESFMAError([NSString stringWithFormat:@"Quit %@ before you use the USB files.", app.name]), @"");
+        return;
+    }
+    ESFMARecord *rec = [self recordForApp:app];
+    if (!rec) {
+        completion(ESFMAError(@"This app has no data on a USB drive."), @"");
+        return;
+    }
+    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray array];
+    for (NSString *p in [rec.mounts.allKeys copy]) {
+        if (ESFMAIsMountPoint(p)) continue;
+        if (paths.count && ![paths containsObject:p]) continue;
+        NSDictionary *info = rec.mounts[p];
+        if (info[@"uuid"]) [jobs addObject:@{@"path": p, @"info": info}];
+    }
+    if (jobs.count == 0) {
+        completion(ESFMAError(@"No folders of this app need the USB files."), @"");
+        return;
+    }
+    self.busy = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ESFMAManager *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSMutableArray<NSError *> *errors = [NSMutableArray array];
+        NSUInteger done = 0;
+        for (NSDictionary *job in jobs) {
+            NSError *err = nil;
+            if ([strongSelf useUSBVolumeAtPath:job[@"path"] info:job[@"info"] error:&err]) done++;
+            else if (err) [errors addObject:err];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ESFMAManager *mainSelf = weakSelf;
+            if (!mainSelf) return;
+            mainSelf.busy = NO;
+            [mainSelf.dataSizeCache removeAllObjects];
+            [mainSelf refreshVolumes];
+            [[NSNotificationCenter defaultCenter] postNotificationName:ESFMAManagerDidChangeNotification object:mainSelf];
+            NSError *resultError = errors.count ? ESFMAError([mainSelf errorSummaryForErrors:errors]) : nil;
+            NSString *summary = done
+                ? [NSString stringWithFormat:@"Now using the USB files for %lu folder%@. New local folders are kept as <name>.esfma-local.", (unsigned long)done, done == 1 ? @"" : @"s"]
+                : @"";
             completion(resultError, summary);
         });
     });

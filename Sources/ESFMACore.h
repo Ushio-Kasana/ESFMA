@@ -36,6 +36,7 @@ extern NSString * const ESFMAManagerNewAppsNotification;        // userInfo[@"ap
 @property (nonatomic) BOOL mounted;    // a USB volume mounted at this path
 @property (nonatomic) BOOL local;      // a real folder on this Mac
 @property (nonatomic) BOOL reachable;  // link target exists now, or volume is mounted
+@property (nonatomic) BOOL localDataBlocking;  // drive is connected, but a new local folder blocks the mount
 @end
 
 @interface ESFMARecord : NSObject
@@ -100,6 +101,13 @@ extern NSString * const ESFMAManagerNewAppsNotification;        // userInfo[@"ap
 
 // Data only: copy the data back from the USB folder (or mounted volume) and remove the USB copy.
 - (void)restoreDataForApp:(ESFMAAppInfo *)app
+               completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
+
+// For mounted folders whose path now holds new local data: keep that local folder aside as
+// <folder>.esfma-local and mount the existing USB volume at the original path again.
+// paths = nil or empty handles every folder of the app that has this problem.
+- (void)useUSBFilesForApp:(ESFMAAppInfo *)app
+                    paths:(nullable NSArray<NSString *> *)paths
                completion:(void (^)(NSError * _Nullable error, NSString *summary))completion;
 
 // Move the .app bundle itself to the USB folder and link it back.
